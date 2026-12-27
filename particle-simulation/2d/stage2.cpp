@@ -25,37 +25,26 @@ class particle
         particle_id = id ;
           }
 
- double  kinetic_energy()
-    { 
-        
-        return 0.5*mass*velocity*velocity ;
+double kinetic_energy() const
+    {
+        return 0.5 * mass * (vx * vx + vy * vy);
+    }
 
-     }
-
- void show_details()
-   
- {
-         cout<<"\n" ;
-         cout<<left<<setw(10)<<particle_id<<"\t";
-
-        cout<<left<<setw(10)<<mass <<"\t"  ;
-
-         cout<<left<<setw(10)<<velocity <<"\t" ;
-
-       
-        cout<<left<<setw(10)<<kinetic_energy() <<"\t";
-}
-
-
-
-
+    void show_details() const
+    {
+        cout << "\n";
+        cout << left << setw(10) << particle_id << "\t";
+        cout << left << setw(10) << mass << "\t";
+        cout << left << setw(10) << vx << "\t";
+        cout << left << setw(10) << vy << "\t";
+        cout << left << setw(10) << kinetic_energy() << "\t";
+    }
 };
 
-bool compare(particle a , particle b)
+bool compare(const particle& a, const particle& b)
 {
-    return a.kinetic_energy() > b.kinetic_energy() ;
+    return a.kinetic_energy() > b.kinetic_energy();
 }
-
 
 
 int main ()
@@ -100,10 +89,11 @@ for(i=0 ;i<n ;i++)
          cout<<left<<setw(10)<<"ID \t";   
         cout<<left<<setw(10)<<"MASS \t" ;
         
-        cout<<left<<setw(10)<<"VELOCITY \t" ;
+        cout << left << setw(10) << "VX";
+cout << left << setw(10) << "VY";
+cout << left << setw(10) << "KINETIC ENERGY";
 
-         cout<<left<<setw(10)<<"KINETIC ENERGY \t" ;
-
+        
 
 for(i=0;i<n;i++)
    
@@ -160,7 +150,9 @@ cout<<"\n" ;
 
    for(i=0;i<3;i++)
    {
-    cout<<"Particle "<<i+1<<" Total energy : " << particles[i].kinetic_energy()<<"\n" ;
+    cout << "Particle " << particles[i].particle_id
+     << " Kinetic energy : "
+     << particles[i].kinetic_energy() << " J\n";
    }
    cout<<"\n" ;
 
@@ -215,11 +207,31 @@ cout<<"\n" ;
        particles[l].x    +=       particles[l].vx ;
     particles[l].y         +=         particles[l].vy ;
 
-    if(particles[l].x < 0) particles[l].x = 0;
-    if(particles[l].x > 9) particles[l].x = 9;
+   // Horizontal wall collision
+if(particles[l].x < 0)
+{
+    particles[l].x = 0;
+    particles[l].vx = -particles[l].vx;
+}
 
-    if(particles[l].y < 0) particles[l].y = 0;
-    if(particles[l].y > 9) particles[l].y = 9;
+if(particles[l].x > 9)
+{
+    particles[l].x = 9;
+    particles[l].vx = -particles[l].vx;
+}
+
+// Vertical wall collision
+if(particles[l].y < 0)
+{
+    particles[l].y = 0;
+    particles[l].vy = -particles[l].vy;
+}
+
+if(particles[l].y > 9)
+{
+    particles[l].y = 9;
+    particles[l].vy = -particles[l].vy;
+}
 
              }
             }
