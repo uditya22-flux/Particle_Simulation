@@ -1,0 +1,11 @@
+# Build outputs
+build/
+*.o
+*.a
+*.exe
+*.out
+2d/stage2
+
+# Editor / OS
+.vscode/
+.DS_Store

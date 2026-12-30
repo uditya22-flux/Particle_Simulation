@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Particle Dynamics Simulation Viewer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.4rem; }
+    .subtitle { color: var(--muted); font-size: 0.9rem; margin-bottom: 16px; }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(340px, 600px) minmax(280px, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-top: 12px;
+    }
+    button, input[type="file"] {
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    input[type="range"] { flex: 1; min-width: 140px; }
+    .metrics {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 12px;
+      font-size: 0.88rem;
+    }
+    .metric {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .metric .label { color: var(--muted); font-size: 0.75rem; }
+    .metric .value { font-variant-numeric: tabular-nums; font-weight: 600; margin-top: 2px; }
+    label.toggle { font-size: 0.85rem; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  </style>
+</head>
+<body>
+  <h1>Particle Dynamics Simulation Viewer</h1>
+  <div class="subtitle">Load a JSON trajectory exported by <code>./build/sim2d --json out2d.json</code> or <code>./build/sim3d --json out3d.json</code> (drag canvas to rotate in 3D).</div>
+
+  <div class="layout">
+    <div class="card">
+      <canvas id="simCanvas" width="560" height="560"></canvas>
+      <div class="controls">
+        <input type="file" id="fileInput" accept=".json" />
+        <button id="load2dBtn">Load 2D</button>
+        <button id="load3dBtn">Load 3D</button>
+        <button id="playBtn" disabled>Play</button>
+        <button id="resetBtn" disabled>Reset</button>
+        <input type="range" id="scrubber" min="0" max="0" value="0" disabled />
+        <label class="toggle"><input type="checkbox" id="velToggle" checked />Velocity vectors</label>
+        <label class="toggle"><input type="checkbox" id="trailToggle" checked />Trails</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="metrics">
+        <div class="metric"><div class="label">Mode / Step</div><div class="value" id="mStep">—</div></div>
+        <div class="metric"><div class="label">Time</div><div class="value" id="mTime">—</div></div>
+        <div class="metric"><div class="label">Total KE (J)</div><div class="value" id="mKE">—</div></div>
+        <div class="metric"><div class="label">Temperature (k_B=1)</div><div class="value" id="mTemp">—</div></div>
+        <div class="metric"><div class="label">Total Momentum</div><div class="value" id="mMom">—</div></div>
+        <div class="metric"><div class="label">Collisions (pair / wall)</div><div class="value" id="mCol">—</div></div>
+      </div>
+      <div style="font-size:0.8rem;color:var(--muted);margin-bottom:6px;">Kinetic Energy vs. Step</div>
+      <canvas id="chartCanvas" width="460" height="220"></canvas>
+    </div>
+  </div>
+
+  <script>
+    const simCanvas = document.getElementById('simCanvas');
+    const ctx = simCanvas.getContext('2d');
+    const chartCanvas = document.getElementById('chartCanvas');
+    const cctx = chartCanvas.getContext('2d');
+
+    const fileInput = document.getElementById('fileInput');
+    const load2dBtn = document.getElementById('load2dBtn');
+    const load3dBtn = document.getElementById('load3dBtn');
+    const playBtn = document.getElementById('playBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const scrubber = document.getElementById('scrubber');
+    const velToggle = document.getElementById('velToggle');
+    const trailToggle = document.getElementById('trailToggle');
+
+    let data = null;
+    let frameIdx = 0;
+    let playing = false;
+    let timer = null;
+    let yaw = 0.6;
+    let pitch = 0.4;
+    let dragging = false;
+    let lastX = 0, lastY = 0;
+
+    function colorForId(id) {
+      const hue = (id * 137.5) % 360;
+      return `hsl(${hue}, 78%, 62%)`;
+    }
+
+    function project3D(x, y, z, box) {
+      const cx = x - box[0] / 2;
+      const cy = y - box[1] / 2;
+      const cz = z - box[2] / 2;
+      const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+      const cosP = Math.cos(pitch), sinP = Math.sin(pitch);
+
+      const x1 = cx * cosY - cz * sinY;
+      const z1 = cx * sinY + cz * cosY;
+      const y2 = cy * cosP - z1 * sinP;
+      const z2 = cy * sinP + z1 * cosP;
+
+      const maxDim = Math.max(box[0], box[1], box[2]);
+      const dist = maxDim * 2.2;
+      const scale = (simCanvas.width * 0.72) / (dist + z2);
+      return {
+        sx: simCanvas.width / 2 + x1 * scale,
+        sy: simCanvas.height / 2 - y2 * scale,
+        depth: z2,
+        scale
+      };
+    }
+
+    function drawChart() {
+      cctx.clearRect(0, 0, chartCanvas.width, chartCanvas.height);
+      if (!data || !data.frames.length) return;
+      const energies = data.frames.map(f => f.total_energy);
+      const minE = Math.min(...energies);
+      const maxE = Math.max(...energies);
+      const pad = 28;
+      const w = chartCanvas.width - pad * 2;
+      const h = chartCanvas.height - pad * 2;
+      const span = Math.max(maxE - minE, maxE * 0.02, 1e-6);
+
+      cctx.strokeStyle = '#334155';
+      cctx.lineWidth = 1;
+      cctx.strokeRect(pad, pad, w, h);
+
+      cctx.strokeStyle = '#38bdf8';
+      cctx.lineWidth = 2;
+      cctx.beginPath();
+      energies.forEach((e, i) => {
+        const x = pad + (i / Math.max(1, energies.length - 1)) * w;
+        const y = pad + h - ((e - (minE - span * 0.1)) / (span * 1.2)) * h;
+        if (i === 0) cctx.moveTo(x, y); else cctx.lineTo(x, y);
+      });
+      cctx.stroke();
+
+      const curX = pad + (frameIdx / Math.max(1, energies.length - 1)) * w;
+      const curY = pad + h - ((energies[frameIdx] - (minE - span * 0.1)) / (span * 1.2)) * h;
+      cctx.fillStyle = '#f8fafc';
+      cctx.beginPath();
+      cctx.arc(curX, curY, 4, 0, Math.PI * 2);
+      cctx.fill();
+
+      cctx.fillStyle = '#94a3b8';
+      cctx.font = '11px system-ui';
+      cctx.fillText(maxE.toFixed(3) + ' J', 6, pad + 8);
+      cctx.fillText(minE.toFixed(3) + ' J', 6, pad + h);
+    }
+
+    function drawFrame() {
+      ctx.clearRect(0, 0, simCanvas.width, simCanvas.height);
+      if (!data || !data.frames.length) return;
+      const frame = data.frames[frameIdx];
+      const box = data.box;
+      const margin = 28;
+
+      if (data.dimension === 2) {
+        const scale = Math.min(
+          (simCanvas.width - margin * 2) / box[0],
+          (simCanvas.height - margin * 2) / box[1]
+        );
+        const ox = (simCanvas.width - box[0] * scale) / 2;
+        const oy = (simCanvas.height - box[1] * scale) / 2;
+        const toX = x => ox + x * scale;
+        const toY = y => oy + (box[1] - y) * scale;
+
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(ox, oy, box[0] * scale, box[1] * scale);
+
+        if (trailToggle.checked && frameIdx > 0) {
+          const start = Math.max(0, frameIdx - 12);
+          frame.particles.forEach((p, idx) => {
+            ctx.strokeStyle = colorForId(p.id);
+            ctx.globalAlpha = 0.3;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            for (let k = start; k <= frameIdx; k++) {
+              const tp = data.frames[k].particles[idx];
+              if (k === start) ctx.moveTo(toX(tp.x), toY(tp.y));
+              else ctx.lineTo(toX(tp.x), toY(tp.y));
+            }
+            ctx.stroke();
+          });
+          ctx.globalAlpha = 1.0;
+        }
+
+        frame.particles.forEach(p => {
+          const px = toX(p.x), py = toY(p.y);
+          const pr = p.r * scale;
+          ctx.fillStyle = colorForId(p.id);
+          ctx.beginPath();
+          ctx.arc(px, py, pr, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
+          if (velToggle.checked) {
+            ctx.strokeStyle = '#f8fafc';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.lineTo(px + p.vx * scale * 0.45, py - p.vy * scale * 0.45);
+            ctx.stroke();
+          }
+
+          ctx.fillStyle = '#020617';
+          ctx.font = 'bold 11px system-ui';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(p.id), px, py);
+        });
+      } else {
+        const corners = [
+          [0,0,0],[box[0],0,0],[box[0],box[1],0],[0,box[1],0],
+          [0,0,box[2]],[box[0],0,box[2]],[box[0],box[1],box[2]],[0,box[1],box[2]]
+        ].map(c => project3D(c[0], c[1], c[2], box));
+        const edges = [
+          [0,1],[1,2],[2,3],[3,0],
+          [4,5],[5,6],[6,7],[7,4],
+          [0,4],[1,5],[2,6],[3,7]
+        ];
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 1.5;
+        edges.forEach(([a, b]) => {
+          ctx.beginPath();
+          ctx.moveTo(corners[a].sx, corners[a].sy);
+          ctx.lineTo(corners[b].sx, corners[b].sy);
+          ctx.stroke();
+        });
+
+        const sorted = frame.particles
+          .map(p => ({ p, proj: project3D(p.x, p.y, p.z, box) }))
+          .sort((a, b) => b.proj.depth - a.proj.depth);
+
+        sorted.forEach(({ p, proj }) => {
+          const r = Math.max(4, p.r * proj.scale * 1.4);
+          ctx.fillStyle = colorForId(p.id);
+          ctx.beginPath();
+          ctx.arc(proj.sx, proj.sy, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+
+          if (velToggle.checked) {
+            const tip = project3D(p.x + p.vx * 0.4, p.y + p.vy * 0.4, p.z + p.vz * 0.4, box);
+            ctx.strokeStyle = '#f8fafc';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(proj.sx, proj.sy);
+            ctx.lineTo(tip.sx, tip.sy);
+            ctx.stroke();
+          }
+        });
+      }
+
+      document.getElementById('mStep').textContent = `${data.dimension}D  |  ${frame.step} / ${data.frames.length - 1}`;
+      document.getElementById('mTime').textContent = frame.time.toFixed(3) + ' s';
+      document.getElementById('mKE').textContent = frame.total_energy.toFixed(6);
+      document.getElementById('mTemp').textContent = frame.temperature.toFixed(4);
+      document.getElementById('mMom').textContent = '(' + frame.momentum.map(v => v.toFixed(2)).join(', ') + ')';
+      document.getElementById('mCol').textContent = `${frame.particle_collisions} / ${frame.wall_collisions}`;
+      scrubber.value = String(frameIdx);
+      drawChart();
+    }
+
+    function stopPlay() {
+      playing = false;
+      playBtn.textContent = 'Play';
+      if (timer) clearInterval(timer);
+      timer = null;
+    }
+
+    playBtn.onclick = () => {
+      if (!data) return;
+      if (playing) {
+        stopPlay();
+      } else {
+        playing = true;
+        playBtn.textContent = 'Pause';
+        timer = setInterval(() => {
+          frameIdx = (frameIdx + 1) % data.frames.length;
+          drawFrame();
+        }, 90);
+      }
+    };
+
+    resetBtn.onclick = () => { stopPlay(); frameIdx = 0; drawFrame(); };
+    scrubber.oninput = () => { frameIdx = Number(scrubber.value); drawFrame(); };
+    velToggle.onchange = drawFrame;
+    trailToggle.onchange = drawFrame;
+
+    simCanvas.addEventListener('pointerdown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+    window.addEventListener('pointerup', () => { dragging = false; });
+    window.addEventListener('pointermove', e => {
+      if (!dragging || !data || data.dimension !== 3) return;
+      yaw += (e.clientX - lastX) * 0.01;
+      pitch += (e.clientY - lastY) * 0.01;
+      pitch = Math.max(-1.4, Math.min(1.4, pitch));
+      lastX = e.clientX; lastY = e.clientY;
+      drawFrame();
+    });
+
+    function applyData(parsed) {
+      data = parsed;
+      stopPlay();
+      frameIdx = 0;
+      scrubber.max = String(Math.max(0, data.frames.length - 1));
+      scrubber.disabled = false;
+      playBtn.disabled = false;
+      resetBtn.disabled = false;
+      drawFrame();
+    }
+
+    async function loadUrl(url) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        applyData(await res.json());
+      } catch (err) {
+        alert('Could not load ' + url + ': ' + err.message);
+      }
+    }
+
+    load2dBtn.onclick = () => loadUrl('./sample2d.json');
+    load3dBtn.onclick = () => loadUrl('./sample3d.json');
+
+    fileInput.onchange = e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = ev => {
+        try {
+          applyData(JSON.parse(ev.target.result));
+        } catch (err) {
+          alert('Invalid JSON file: ' + err.message);
+        }
+      };
+      reader.readAsText(file);
+    };
+
+    if (location.protocol.startsWith('http')) {
+      loadUrl('./sample2d.json');
+    }
+  </script>
+</body>
+</html>
